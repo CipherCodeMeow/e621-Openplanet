@@ -75,3 +75,72 @@ void SearchAsync(ref@ _tags){
     hasSearched = true;
     loading = false;
 }
+
+
+/*
+ * Tag categories, shared by the post tabs and the search box.
+ * Every name is only ever requested once: the answer (or TAGTYPE_UNKNOWN when
+ * Gelbooru doesn't know the tag) is kept for the rest of the session.
+ */
+const int64 TAGTYPE_UNKNOWN = -1;
+dictionary tagTypeCache;     // tag name -> int64 type
+dictionary tagTypeQueued;    // names waiting for or in a request
+array<string> tagTypeQueue;
+bool tagTypeFetchRunning = false;
+uint64 tagTypeRetryAt = 0;     // after a failed request, wait until this Time::Now before trying again
+uint tagTypeFailures = 0;
+
+bool TryGetTagType(const string &in name, int64 &out type){
+    type = TAGTYPE_UNKNOWN;
+    return tagTypeCache.Get(name, type);
+}
+
+// Asks for these tags' categories in the background (cached and already queued names are skipped)
+void QueueTagTypes(const array<string> &in names){
+    for (uint i = 0; i < names.Length; i++){
+        if (names[i] == "" || tagTypeCache.Exists(names[i]) || tagTypeQueued.Exists(names[i])) continue;
+        tagTypeQueued.Set(names[i], true);
+        tagTypeQueue.InsertLast(names[i]);
+    }
+    if (!tagTypeFetchRunning && tagTypeQueue.Length > 0 && Time::Now >= tagTypeRetryAt){
+        tagTypeFetchRunning = true;
+        startnew(FetchQueuedTagTypesAsync);
+    }
+}
+
+bool AreTagTypesKnown(const array<string> &in names){
+    for (uint i = 0; i < names.Length; i++){
+        if (!tagTypeCache.Exists(names[i])) return false;
+    }
+    return true;
+}
+
+void FetchQueuedTagTypesAsync(){
+    const uint CHUNK = 100;
+    while (tagTypeQueue.Length > 0){
+        uint count = Math::Min(int(CHUNK), int(tagTypeQueue.Length));
+        array<string> batch;
+        for (uint i = 0; i < count; i++) batch.InsertLast(tagTypeQueue[i]);
+        tagTypeQueue.RemoveRange(0, count);
+
+        auto json = ApiGet(GELBOORU_BASE + "&s=tag&q=index&limit=" + CHUNK + "&names=" + Net::UrlEncode(JoinStrings(batch, " ")));
+        if (json.GetType() == Json::Type::Null){
+            // Request failed: put the batch back and wait longer after each failure in a row
+            // (5s, 10s, ... up to a minute), so a bad API key or an outage doesn't spam Gelbooru.
+            for (uint i = 0; i < batch.Length; i++) tagTypeQueue.InsertAt(i, batch[i]);
+            tagTypeFailures++;
+            tagTypeRetryAt = Time::Now + Math::Min(5000 * int(tagTypeFailures), 60000);
+            break;
+        }
+        tagTypeFailures = 0;
+        auto tagList = JsonList(json, "tag");
+        for (uint t = 0; t < tagList.Length; t++){
+            tagTypeCache.Set(HtmlUnescape(JsonStr(tagList[t], "name")), JsonInt(tagList[t], "type"));
+        }
+        for (uint i = 0; i < batch.Length; i++){
+            if (!tagTypeCache.Exists(batch[i])) tagTypeCache.Set(batch[i], TAGTYPE_UNKNOWN);
+            tagTypeQueued.Delete(batch[i]);
+        }
+    }
+    tagTypeFetchRunning = false;
+}

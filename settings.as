@@ -4,10 +4,10 @@ bool Setting_isOverEighteen=false;
 [Setting name="General rating only" category="Gelbooru" description="Gelbooru has no SFW mirror: this adds rating:general to every search instead."]
 bool Setting_SafeOnly = true;
 
-[Setting name="API key" category="Gelbooru" password description="Optional, but anonymous API access is rate-limited. Find it on gelbooru.com under My Account > Options > API Access Credentials."]
+[Setting name="API key" category="Gelbooru" password description="Required: Gelbooru refuses API requests without one (HTTP 401). Find it on gelbooru.com under My Account > Options > API Access Credentials."]
 string Setting_ApiKey = "";
 
-[Setting name="User ID" category="Gelbooru" description="Optional, goes with the API key (same page on gelbooru.com)."]
+[Setting name="User ID" category="Gelbooru" description="Required, goes with the API key (same page on gelbooru.com)."]
 string Setting_UserId = "";
 
 [Setting hidden]
@@ -17,13 +17,16 @@ bool Setting_FirstTimeUse=true;
 bool Setting_VerboseLog=true;
 
 [Setting hidden name="Width and height of the browser window" category="Window"]
-vec2 Window_Size = vec2(Draw::GetWidth()*0.5, Draw::GetHeight()*0.6);
+vec2 Window_Size = vec2(1000, 700);
 
 [Setting name="Number of Images per row" category="Window" min=1 max=10]
 int Window_ImagesPerRow = 2;
 
 [Setting name="Gap between the images" category="Window" min=0 max=100]
 int Window_ImageGap = 20;
+
+[Setting name="Show videos and animations" category="Gelbooru" description="Videos and GIFs can't play in Openplanet: they show as a thumbnail you can open in your browser."]
+bool Setting_ShowAnimated = true;
 
 [Setting name="Limit of posts" category="Gelbooru" min=1 max=100]
 int Query_searchLimit = 10;
