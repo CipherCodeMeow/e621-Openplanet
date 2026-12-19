@@ -6,136 +6,152 @@ class Tags{
         page = p;
     }
     string toUrl(){
+        array<string> all = {"-animated", "-video"};
+        if (Setting_SafeOnly) all.InsertLast("rating:general");
+        for (uint i = 0; i < this.tags.Length; i++){
+            if (this.tags[i] != "") all.InsertLast(this.tags[i]);
+        }
         string r;
-        for (uint i=0; i<this.tags.Length; i++){
-            r += this.tags[i];
-            if (i!=this.tags.Length-1) r+="+";
+        for (uint i = 0; i < all.Length; i++){
+            if (i > 0) r += "+";
+            r += Net::UrlEncode(all[i]);
         }
         return r;
     }
 };
 
+// Gelbooru's API returns tags (and a few other strings) HTML-escaped.
+string HtmlUnescape(const string &in s){
+    return s.Replace("&#039;", "'").Replace("&quot;", "\"").Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&");
+}
+
+string JsonStr(Json::Value j, const string &in key){
+    if (!j.HasKey(key)) return "";
+    Json::Value v = j[key];
+    if (v.GetType() == Json::Type::String){ string r = v; return r; }
+    if (v.GetType() == Json::Type::Number){ int64 n = v; return "" + n; }
+    return "";
+}
+
+int64 JsonInt(Json::Value j, const string &in key){
+    if (!j.HasKey(key)) return 0;
+    Json::Value v = j[key];
+    if (v.GetType() == Json::Type::Number){ int64 n = v; return n; }
+    if (v.GetType() == Json::Type::String){ string str = v; return Text::ParseInt64(str); }
+    return 0;
+}
+
+// Gelbooru tag types, as returned by the tag API
+const int TAGTYPE_GENERAL = 0;
+const int TAGTYPE_ARTIST = 1;
+const int TAGTYPE_COPYRIGHT = 3;
+const int TAGTYPE_CHARACTER = 4;
+const int TAGTYPE_META = 5;
+
 /**
- * Post is the class representing an e621 post, with tags, the image, etc.
- * It "only" contains the json representing the post but provides several functions able to access that Json.
+ * Post is the class representing a Gelbooru post, with tags, the image, etc.
+ * Gelbooru only gives the tags as one string without categories, so the categories
+ * are fetched from the tag API in the background once the post is opened.
  */
 class Post{
-    Json::Value json;
-    bool isZoomed;
-    float zoom;
+    uint64 id;
+    string fileUrl;
+    string sampleUrl;
+    string ext;
+    string rating;
+    int score;
+    int width;
+    int height;
+    array<string> allTags;
+    array<string> artist;
+    array<string> copyright;
+    array<string> character;
+    array<string> general;
+    array<string> meta;
+    bool tagTypesRequested = false;
+    bool tagTypesLoaded = false;
+    bool isZoomed = false;
+    float zoom = 1.0;
+
+    Post(){}
     Post(Json::Value j){
-        json = j;
-        isZoomed = false;
-        zoom = 1.0;
-    }
-    Post(){isZoomed = false;zoom = 1.0;}
-    Json::Value generalTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["general"];
+        id = uint64(JsonInt(j, "id"));
+        fileUrl = JsonStr(j, "file_url");
+        sampleUrl = JsonStr(j, "sample_url");
+        if (sampleUrl == "") sampleUrl = fileUrl; // no sample when the image is already small
+        rating = JsonStr(j, "rating");
+        score = int(JsonInt(j, "score"));
+        width = int(JsonInt(j, "width"));
+        height = int(JsonInt(j, "height"));
+
+        auto parts = JsonStr(j, "image").Split(".");
+        ext = parts[parts.Length-1].ToLower();
+
+        auto split = JsonStr(j, "tags").Split(" ");
+        for (uint i = 0; i < split.Length; i++){
+            if (split[i] != "") allTags.InsertLast(HtmlUnescape(split[i]));
+        }
+        general = allTags; // until the categories are known
     }
 
-    Json::Value artistTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["artist"];
+    bool isDisplayable(){
+        return fileUrl != "" && (ext == "png" || ext == "jpg" || ext == "jpeg");
     }
 
-    Json::Value copyrightTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["copyright"];
+    string getUrl(){ return fileUrl; }
+    string getSampleUrl(){ return sampleUrl; }
+    string getPostUrl(){ return "https://gelbooru.com/index.php?page=post&s=view&id=" + id; }
+    uint64 getId(){ return id; }
+
+    void requestTagTypes(){
+        if (tagTypesRequested) return;
+        tagTypesRequested = true;
+        startnew(CoroutineFunc(this.FetchTagTypesAsync));
     }
 
-    Json::Value characterTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["character"];
-    }
+    void FetchTagTypesAsync(){
+        dictionary types;
+        const uint CHUNK = 100;
+        for (uint start = 0; start < allTags.Length; start += CHUNK){
+            string names;
+            uint end = start + CHUNK;
+            if (end > allTags.Length) end = allTags.Length;
+            for (uint i = start; i < end; i++){
+                if (i > start) names += " ";
+                names += allTags[i];
+            }
+            auto json = ApiGet(GELBOORU_BASE + "&s=tag&q=index&limit=" + CHUNK + "&names=" + Net::UrlEncode(names));
+            auto tagList = JsonList(json, "tag");
+            for (uint t = 0; t < tagList.Length; t++){
+                types.Set(HtmlUnescape(JsonStr(tagList[t], "name")), JsonInt(tagList[t], "type"));
+            }
+        }
 
-    Json::Value metaTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["meta"];
-    }
-    
-    Json::Value speciesTags(){
-        string r = "{}";
-        if (!json.HasKey("tags")) return Json::Parse(r);
-        return json["tags"]["species"];
-    }
-
-    string getUrl(){
-        if (!json.HasKey("file")) return "";
-        if (json['file']['url']==null) return "";
-        return json["file"]["url"];
-    }
-
-    string getSampleUrl(){
-        if (!json.HasKey("sample")) return "";
-        if (json['sample']['url']==null) return "";
-        return json["sample"]["url"];
-    }
-
-    int getWidth(){
-        if (!json.HasKey("file")) return 0;
-        if (json['file']['width']==null) return 0;
-        return json["file"]["width"];
-    }
-
-    int getHeight(){
-        if (!json.HasKey("file")) return 0;
-        if (json['file']['height']==null) return 0;
-        return json["file"]["height"];
-    }
-
-    float getSize(int div){
-        if (!json.HasKey("file")) return 0.0;
-        if (json['file']['size']==null) return 0.0;
-        float r = json["file"]["size"];
-        return r/div;
-    }
-
-    string getPostUrl(){
-        return "https://e"+ (is926?"926":"621") + ".net/posts/"+this.getId();
+        array<string> g, a, co, ch, m;
+        for (uint i = 0; i < allTags.Length; i++){
+            int64 type = TAGTYPE_GENERAL;
+            types.Get(allTags[i], type);
+            if (type == TAGTYPE_ARTIST) a.InsertLast(allTags[i]);
+            else if (type == TAGTYPE_COPYRIGHT) co.InsertLast(allTags[i]);
+            else if (type == TAGTYPE_CHARACTER) ch.InsertLast(allTags[i]);
+            else if (type == TAGTYPE_META) m.InsertLast(allTags[i]);
+            else g.InsertLast(allTags[i]);
+        }
+        general = g; artist = a; copyright = co; character = ch; meta = m;
+        tagTypesLoaded = true;
     }
 
     /**
-     * returns a vec3 with the following:
-     * - x is the total score
-     * - y is the upvote score
-     * - z is the downvote score
-     */
-    vec3 getScore(){
-        if (!json.HasKey('score'))return vec3(0,0,0);
-        int total = json['score']['total'];
-        int up = json['score']['up'];
-        int down = json['score']['down'];
-        return vec3(total, up, down);
-    }
-
-    /**
-     * if formatted is true, will return colored and verbose output (Safe, Questionable, Explicit)
-     * else, will return direct output (s, q, e)
+     * if formatted is true, will return colored and verbose output
+     * else, will return the raw rating (general, sensitive, questionable, explicit)
      */
     string getRating(bool formatted){
-        if (!json.HasKey('rating')){
-            if (!formatted)return "e"; else return "\\$f00Explicit";
-        }
-        string r = json['rating'];
-        if (!formatted) return r;
-        if (r=="s"){
-            return "\\$0f0Safe";
-        } else if (r=="q"){
-            return "\\$cc1Questionable";
-        } else {
-            return "\\$f00Explicit";
-        }
-    }
-
-    uint64 getId(){
-        if (!json.HasKey("id")) return 0;
-        return json["id"];
+        if (!formatted) return rating;
+        if (rating == "general") return "\\$0f0General";
+        if (rating == "sensitive") return "\\$9c0Sensitive";
+        if (rating == "questionable") return "\\$cc1Questionable";
+        if (rating == "explicit") return "\\$f00Explicit";
+        return rating;
     }
 };
 
@@ -150,7 +166,7 @@ bool ColoredButton(const string &in text, vec4 rgb, vec2 size){
     return r;
 }
 
-void renderTagList(Json::Value tags, vec4 rgb){
+void renderTagList(const array<string> &in tags, vec4 rgb){
     for(uint tagindex = 0; tagindex<tags.Length; tagindex++){
         string tag = tags[tagindex];
         int buttonWidth = Draw::MeasureString(tag).x + BUTTON_PADDING.x + 14;
